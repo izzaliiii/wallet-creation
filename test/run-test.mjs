@@ -146,7 +146,7 @@ async function runScenario(label, config, expect) {
   }
 
   const injection = `(function () {
-    window.JUP_WALLETS_CONFIG = ${JSON.stringify(config)};
+    window.JUP_WALLETS_CONFIG = ${JSON.stringify(Object.assign({ autoDownload: false }, config))};
     ${SCRIPT}
   })();`;
   await evaluate(cdp, injection);
@@ -157,6 +157,9 @@ async function runScenario(label, config, expect) {
   while (Date.now() < deadline) {
     const raw = await evaluate(cdp, `JSON.stringify({
       status: window.jupiterWallets ? window.jupiterWallets.status() : null,
+      credentials: window.jupiterWallets && window.jupiterWallets.getCredentials
+        ? window.jupiterWallets.getCredentials()
+        : null,
       test: window.__test,
       dialogs: document.querySelectorAll('[role="dialog"]').length
     })`);
@@ -168,7 +171,7 @@ async function runScenario(label, config, expect) {
   await closeTab(tab.id);
 
   if (!snapshot) throw new Error('[' + label + '] the script never finished within 120s');
-  const { status, test } = snapshot;
+  const { status, credentials, test } = snapshot;
 
   const failures = [];
   const check = (condition, message) => { if (!condition) failures.push(message); };
@@ -180,6 +183,12 @@ async function runScenario(label, config, expect) {
   );
   check(test.created.length === expect.created.length,
     'mock recorded ' + test.created.length + ' created wallets, expected ' + expect.created.length);
+  check(Array.isArray(credentials) && credentials.length === expect.created.length,
+    'expected ' + expect.created.length + ' credential records, got ' + (credentials ? credentials.length : 0));
+  if (Array.isArray(credentials)) {
+    check(credentials.every((c, idx) => c.name === expect.created[idx] && c.status === 'created' && c.address && c.seedPhrase),
+      'credential records missing name/address/seedPhrase: ' + JSON.stringify(credentials));
+  }
 
   if (expect.importedCount != null) {
     check(test.importedSeeds.length === expect.importedCount,

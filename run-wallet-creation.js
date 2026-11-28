@@ -33,7 +33,7 @@
  * Everything is optional — press Enter to accept each default.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
@@ -74,6 +74,8 @@ const cfg = {
 
   waitForWalletUiMs: toInt(cli.waitmin, 10) * 60_000,
   profileDir: join(HERE, '.chrome-profile'), // only used by --profile=fresh
+  outDir: cli.out || process.env.JUP_OUT_DIR || localCfg.outDir || join(HERE, 'output'),
+  saveCredentials: !truthy(cli['no-save']),
 };
 
 /* Set once the user's real profile is launched, so an error message can still
@@ -255,7 +257,12 @@ function validate() {
 
 /** Config object injected as window.JUP_WALLETS_CONFIG inside the page. */
 function pageConfig() {
-  const out = { baseName: cfg.baseName, total: cfg.total, startIndex: cfg.startIndex };
+  const out = {
+    baseName: cfg.baseName,
+    total: cfg.total,
+    startIndex: cfg.startIndex,
+    autoDownload: !cfg.saveCredentials,
+  };
   if (cfg.seedMode === 'existing') {
     out.seedMode = 'existing';
     out.seedPhrase = cfg.seedPhrase.trim();
@@ -832,6 +839,24 @@ async function main() {
     await sleep(1000);
   }
 
+  /* --- save credentials to disk ------------------------------------------ */
+  let savedFiles = null;
+  if (cfg.saveCredentials) {
+    try {
+      const credsJson = await evaluate(cdp, `JSON.stringify(
+        window.jupiterWallets && window.jupiterWallets.getCredentials
+          ? window.jupiterWallets.getCredentials()
+          : []
+      )`);
+      const records = JSON.parse(credsJson || '[]');
+      if (records.length) {
+        savedFiles = writeCredentialFiles(cfg.outDir, records);
+      }
+    } catch (e) {
+      warn('Could not save credentials to disk: ' + (e && e.message ? e.message : e));
+    }
+  }
+
   /* --- summary ----------------------------------------------------------- */
   log('');
   log('  ============================== summary =============================');
@@ -857,7 +882,11 @@ async function main() {
   }
 
   log('');
-  if (cfg.seedMode !== 'new-each') {
+  if (savedFiles) {
+    log('  Credentials saved (keep private — gitignored):');
+    log('    JSON: ' + savedFiles.jsonPath);
+    log('    CSV:  ' + savedFiles.csvPath);
+  } else if (cfg.seedMode !== 'new-each') {
     log('  The seed phrase is shown only in the browser window — back it up there now.');
   } else {
     log('  Each wallet has its own seed phrase — back them up from the browser UI.');
@@ -877,6 +906,34 @@ async function main() {
     log('  Browser left open. Back up the seed phrase, then close that window — the');
     log('  debugging port disappears with it and ' + browser.name + ' starts normally next time.');
   }
+}
+
+function writeCredentialFiles(outDir, records) {
+  mkdirSync(outDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const jsonPath = join(outDir, 'jupiter-wallets-' + stamp + '.json');
+  const csvPath = join(outDir, 'jupiter-wallets-' + stamp + '.csv');
+
+  writeFileSync(jsonPath, JSON.stringify({
+    exportedAt: new Date().toISOString(),
+    total: records.length,
+    accounts: records,
+  }, null, 2), 'utf8');
+
+  const csvCell = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const header = 'Index,Wallet Name,Address,Seed Phrase,Mode,Status,Created At\n';
+  const rows = records.map((r) => [
+    r.index,
+    csvCell(r.name),
+    csvCell(r.address),
+    csvCell(r.seedPhrase),
+    csvCell(r.mode),
+    csvCell(r.status),
+    csvCell(r.createdAt),
+  ].join(',')).join('\n');
+  writeFileSync(csvPath, header + rows, 'utf8');
+
+  return { jsonPath, csvPath };
 }
 
 function nextNumber(status) {

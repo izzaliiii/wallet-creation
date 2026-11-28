@@ -180,7 +180,11 @@
       var li = document.createElement('li');
       var span = document.createElement('span');
       span.textContent = name;
+      var addr = document.createElement('span');
+      addr.className = 'wallet-addr';
+      addr.textContent = ' 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAs' + test.created.length;
       li.appendChild(span);
+      li.appendChild(addr);
       walletList.appendChild(li);
 
       closeDialog();

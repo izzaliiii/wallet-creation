@@ -11,3 +11,8 @@ wallet.local.json
 *.log
 .DS_Store
 Thumbs.db
+
+# exported wallet credentials (contains private seed phrases!)
+output/
+jupiter-wallets-*.json
+jupiter-wallets-*.csv

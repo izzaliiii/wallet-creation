@@ -123,6 +123,7 @@ if (typeof window === 'undefined' || typeof document === 'undefined') {
     afterCreateDelayMs: 2500,  // pause between wallets
     stopOnError: true,         // false -> skip a broken wallet and continue
     skipExistingNames: true,   // skip names already visible in the wallet list
+    autoDownload: true,        // auto-download JSON + CSV credentials when finished
   }, userCfg);
   cfg.labels = labels;
   cfg.total = Math.max(0, Math.floor(Number(cfg.total)) || 0);
@@ -562,6 +563,7 @@ if (typeof window === 'undefined' || typeof document === 'undefined') {
     created: [],
     skipped: [],
     failed: [],
+    records: [],
     capturedSeed: '',
   };
 
@@ -581,6 +583,85 @@ if (typeof window === 'undefined' || typeof document === 'undefined') {
       return true;
     }
     return false;
+  }
+
+  function captureWalletAddress(walletName) {
+    const addrRe = /\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/g;
+    const extractAddr = (text) => {
+      const matches = String(text || '').match(addrRe);
+      return matches ? matches[matches.length - 1] : '';
+    };
+
+    // 1. Prefer the address inside the wallet's own list row
+    if (walletName) {
+      const nameHits = findMatches([walletName], { exact: true, root: document.body });
+      for (const hit of nameHits) {
+        const row = hit.target.closest('li, tr, [role="listitem"], [data-testid*="wallet"], div');
+        if (row) {
+          const found = extractAddr(row.innerText || row.textContent || '');
+          if (found) return found;
+        }
+      }
+    }
+
+    // 2. Fallback: scan visible elements for a Solana Base58 address
+    const candidates = document.querySelectorAll('[data-address], [title], span, div, p, code');
+    let last = '';
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      const attrAddr = el.getAttribute('data-address') || el.getAttribute('title') || '';
+      const fromAttr = extractAddr(attrAddr);
+      if (fromAttr) { last = fromAttr; continue; }
+      if (el.children.length === 0) {
+        const fromText = extractAddr(el.textContent || '');
+        if (fromText) last = fromText;
+      }
+    }
+    return last;
+  }
+
+  function downloadFile(content, filename, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function csvEscape(value) {
+    return '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
+  }
+
+  function downloadCredentials() {
+    if (!state.records.length) {
+      warn('No wallet records to export.');
+      return false;
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const jsonText = JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      total: state.records.length,
+      accounts: state.records,
+    }, null, 2);
+    downloadFile(jsonText, 'jupiter-wallets-' + stamp + '.json', 'application/json');
+
+    const header = 'Index,Wallet Name,Address,Seed Phrase,Mode,Status,Created At\n';
+    const rows = state.records.map((r) => [
+      r.index,
+      csvEscape(r.name),
+      csvEscape(r.address),
+      csvEscape(r.seedPhrase),
+      csvEscape(r.mode),
+      csvEscape(r.status),
+      csvEscape(r.createdAt),
+    ].join(',')).join('\n');
+    downloadFile(header + rows, 'jupiter-wallets-' + stamp + '.csv', 'text/csv');
+    log('Downloaded jupiter-wallets-' + stamp + '.json and .csv (' + state.records.length + ' records).');
+    return true;
   }
 
   function tryCaptureSeed(wallet) {
@@ -741,7 +822,8 @@ if (typeof window === 'undefined' || typeof document === 'undefined') {
       return 'failed';
     }
 
-    log('Created "' + wallet.name + '".');
+    wallet.address = captureWalletAddress(wallet.name);
+    log('Created "' + wallet.name + '"' + (wallet.address ? ' (' + wallet.address.slice(0, 6) + '...' + wallet.address.slice(-4) + ')' : '') + '.');
     return 'created';
   }
 
@@ -870,6 +952,16 @@ if (typeof window === 'undefined' || typeof document === 'undefined') {
         else if (result === 'skipped') state.skipped.push(wallet.name);
         else state.failed.push(wallet.name);
 
+        state.records.push({
+          index: wallet.index,
+          name: wallet.name,
+          address: wallet.address || '',
+          seedPhrase: wallet.phrase || '',
+          mode: wallet.mode,
+          status: result,
+          createdAt: new Date().toISOString(),
+        });
+
         // wallet 1 generated the seed -> reuse it for every later wallet
         // (never do this when every wallet is meant to have its own seed)
         if (wallet.mode === 'new' && wallet.phrase && !plan.phrase && !cfg.newSeedEachWallet) {
@@ -898,6 +990,18 @@ if (typeof window === 'undefined' || typeof document === 'undefined') {
         log('Seed phrase used: ' + maskSeed(state.capturedSeed));
         log('Back it up from the wallet UI now — it is only kept in this tab\'s memory.');
       }
+      if (state.records.length) {
+        console.table(state.records.map((r) => ({
+          '#': r.index,
+          Name: r.name,
+          Address: r.address ? r.address.slice(0, 8) + '...' + r.address.slice(-6) : 'N/A',
+          Seed: r.seedPhrase ? wordCount(r.seedPhrase) + ' words' : 'N/A',
+          Status: r.status,
+        })));
+      }
+      if (cfg.autoDownload && state.records.some((r) => r.status === 'created')) {
+        try { downloadCredentials(); } catch (e) { warn('Could not auto-download credentials: ' + e.message); }
+      }
       log('-----------------------------------------------------------');
     }
   }
@@ -921,6 +1025,10 @@ if (typeof window === 'undefined' || typeof document === 'undefined') {
     },
     /** Returns the seed phrase the run captured (keep this private!). */
     getSeed: () => state.capturedSeed,
+    /** Returns all captured wallet records (names, addresses, seed phrases). */
+    getCredentials: () => state.records.map((r) => Object.assign({}, r)),
+    /** Triggers a JSON + CSV download of all captured wallet records. */
+    downloadCredentials,
     config: cfg,
     labels,
   };
