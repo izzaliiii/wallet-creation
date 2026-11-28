@@ -244,7 +244,7 @@ async function askQuestions() {
 }
 
 function validate() {
-  if (!cfg.url || !/^https?:\/\/|^file:\/\//i.test(cfg.url)) {
+  if (!cfg.url || !/^https?:\/\/|^file:\/\/|^chrome-extension:\/\//i.test(cfg.url)) {
     fail('Wallet page URL looks wrong: "' + cfg.url + '"');
   }
   if (cfg.total < cfg.startIndex) {
@@ -564,6 +564,7 @@ function targetsUrl(target) {
   try {
     const url = new URL(cfg.url);
     if (url.protocol === 'file:') return target.url.startsWith('file:');
+    if (url.protocol === 'chrome-extension:') return target.url.startsWith('chrome-extension://' + url.host);
     return target.url.startsWith(url.origin);
   } catch {
     return false;
